@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Expense</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px; min-height: 100vh;
+    font-family: system-ui, -apple-system, Roboto, sans-serif;
+    background: #10141c; color: #f2f4f8; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 18px;
+  }
+  h1 { font-size: 20px; margin: 6px 0 0; font-weight: 600; }
+  #mic {
+    width: 220px; height: 220px; border-radius: 50%; border: none;
+    background: #1f6feb; color: #fff; font-size: 30px; font-weight: 700;
+    margin-top: 10px;
+  }
+  #mic.on { background: #d93025; }
+  #status { font-size: 22px; min-height: 60px; line-height: 1.3; }
+  #status.ok { color: #5ee08a; }
+  #status.err { color: #ff8a80; }
+  #undo {
+    display: none; padding: 16px 34px; font-size: 20px; border-radius: 12px;
+    border: 2px solid #ff8a80; background: transparent; color: #ff8a80;
+  }
+  .manual { display: flex; gap: 8px; width: 100%; max-width: 420px; margin-top: auto; }
+  .manual input {
+    flex: 1; padding: 14px; font-size: 18px; border-radius: 10px;
+    border: 1px solid #3a4252; background: #1a202c; color: #fff;
+  }
+  .manual button {
+    padding: 14px 18px; font-size: 18px; border-radius: 10px; border: none;
+    background: #2e7d32; color: #fff;
+  }
+  small { color: #8b95a7; }
+</style>
+</head>
+<body>
+  <h1>Voice Expense</h1>
+  <button id="mic">TAP &amp; SPEAK</button>
+  <div id="status">Say: "petrol 700"</div>
+  <button id="undo">UNDO LAST</button>
+  <div class="manual">
+    <input id="txt" placeholder="or type: petrol 700">
+    <button id="save">Save</button>
+  </div>
+  <small>Adds a new row only. Existing entries are never changed.</small>
+  <small><a href="#" style="color:#8b95a7" onclick="setup();return false;">Settings</a></small>
+
+<script>
+  // ---- Settings (asked once, saved on this phone) ----
+  // One-time setup link: page.html#u=<url>&k=<key> saves both on this phone, then hides them
+  try {
+    var hp = new URLSearchParams(location.hash.slice(1));
+    if (hp.get("u") && hp.get("k")) {
+      localStorage.setItem("ve_url", hp.get("u"));
+      localStorage.setItem("ve_key", hp.get("k"));
+      history.replaceState(null, "", location.pathname);
+    }
+  } catch (e) {}
+  var API = localStorage.getItem("ve_url") || "";
+  var KEY = localStorage.getItem("ve_key") || "";
+  function setup() {
+    var u = prompt("Paste the Apps Script web app URL (ends with /exec):", API);
+    if (!u) return false;
+    var k = prompt("Enter the key from Code.gs (SECRET):", KEY);
+    if (!k) return false;
+    API = u.trim(); KEY = k.trim();
+    localStorage.setItem("ve_url", API); localStorage.setItem("ve_key", KEY);
+    return true;
+  }
+  function call(payload, ok, fail) {
+    if (!API || !KEY) { if (!setup()) { fail({message: "Not set up"}); return; } }
+    payload.key = KEY;
+    fetch(API, { method: "POST", body: JSON.stringify(payload) })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { if (j.ok) ok(j.result); else fail({message: j.error}); })
+      .catch(function (e) { fail({message: "No internet / bad URL"}); });
+  }
+
+  var mic = document.getElementById('mic');
+  var statusEl = document.getElementById('status');
+  var undoBtn = document.getElementById('undo');
+  var txt = document.getElementById('txt');
+  var lastSaved = null;
+  var listening = false;
+
+  function show(msg, cls) {
+    statusEl.textContent = msg;
+    statusEl.className = cls || '';
+  }
+
+  function speak(msg) {
+    try {
+      window.speechSynthesis.cancel();
+      var u = new SpeechSynthesisUtterance(msg);
+      u.lang = 'en-IN';
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
+  // "petrol 700", "700 petrol", "petrol 1,200 rupees" -> {item, amount}
+  function parse(text) {
+    var t = String(text).toLowerCase().replace(/,/g, '').replace(/[₹$]/g, ' ');
+    var nums = t.match(/\d+(\.\d+)?/g);
+    if (!nums) return null;
+    var a = nums[nums.length - 1];
+    var i = t.lastIndexOf(a);
+    var item = (t.slice(0, i) + ' ' + t.slice(i + a.length))
+      .replace(/\b(rupees?|rs|inr|dollars?)\b\.?/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    if (!item) return null;
+    return { item: item, amount: parseFloat(a) };
+  }
+
+  function submit(text) {
+    var p = parse(text);
+    if (!p) {
+      show('Heard "' + text + '" - need item and amount', 'err');
+      speak('Not saved. Say item and amount.');
+      return;
+    }
+    show('Saving ' + p.item + ' ' + p.amount + '...');
+    call({action: "add", item: p.item, amount: p.amount},
+      function (r) {
+        lastSaved = r;
+        show('Saved: ' + r.item + '  ' + r.amount + '  (' + r.date + ')', 'ok');
+        speak('Saved ' + r.item + ' ' + r.amount);
+        undoBtn.style.display = 'inline-block';
+        txt.value = '';
+      },
+      function (e) {
+        show('Not saved: ' + e.message, 'err');
+        speak('Error. Not saved.');
+      });
+  }
+
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var rec = null;
+  if (SR) {
+    rec = new SR();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onstart = function () {
+      listening = true; mic.classList.add('on'); mic.textContent = 'LISTENING';
+      show('Listening...');
+    };
+    rec.onend = function () {
+      listening = false; mic.classList.remove('on'); mic.innerHTML = 'TAP &amp; SPEAK';
+    };
+    rec.onerror = function (e) {
+      var m = e.error === 'not-allowed' ? 'Mic blocked. Tap the lock icon in the address bar > Permissions > Microphone > Allow.' : e.error === 'no-speech' ? 'Did not hear anything. Tap and speak again.' : 'Mic error: ' + e.error;
+      show(m, 'err');
+    };
+    rec.onresult = function (e) {
+      submit(e.results[0][0].transcript);
+    };
+  } else {
+    show('Voice not supported in this browser. Open in Chrome.', 'err');
+  }
+
+  mic.onclick = function () {
+    if (!rec) return;
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+    if (listening) { rec.stop(); return; }
+    try { rec.start(); } catch (e) {}
+  };
+
+  document.getElementById('save').onclick = function () {
+    if (txt.value.trim()) submit(txt.value);
+  };
+
+  undoBtn.onclick = function () {
+    if (!lastSaved) return;
+    var r = lastSaved;
+    call({action: "undo", row: r.row, item: r.item, amount: r.amount},
+      function () {
+        show('Removed: ' + r.item + ' ' + r.amount, 'ok');
+        speak('Removed');
+        lastSaved = null;
+        undoBtn.style.display = 'none';
+      },
+      function (e) {
+        show('Undo failed: ' + e.message, 'err');
+      });
+  };
+</script>
+</body>
+</html>
